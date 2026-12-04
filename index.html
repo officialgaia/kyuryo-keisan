@@ -39,6 +39,9 @@
         <div id="liveSub" class="live-sub"></div>
       </div>
 
+      <!-- 支給日ごとの金額（月2回払いのとき） -->
+      <dl id="payments" class="group rows" hidden></dl>
+
       <details class="group">
         <summary>内訳</summary>
         <dl id="breakdown" class="rows"></dl>
@@ -84,8 +87,26 @@
             </select>
           </label>
           <label class="row">定額の場合<span class="unit"><input type="number" name="transport.monthly" min="0" inputmode="numeric">円</span></label>
-          <label class="row">締め日<select name="closingDay" id="closingDay"></select></label>
-          <label class="row">支給日
+          <label class="row">支給
+            <select name="paySchedule">
+              <option value="semimonthly">月2回（15日・月末締め）</option>
+              <option value="monthly">月1回</option>
+            </select>
+          </label>
+          <label class="row" data-for="semimonthly">1〜15日分
+            <span class="unit">
+              <select name="semi.firstOffset"><option value="0">当月</option><option value="1">翌月</option></select>
+              <input type="number" name="semi.firstDay" min="1" max="31" inputmode="numeric" class="short">日
+            </span>
+          </label>
+          <label class="row" data-for="semimonthly">16日〜月末分
+            <span class="unit">
+              <select name="semi.secondOffset"><option value="0">当月</option><option value="1">翌月</option></select>
+              <input type="number" name="semi.secondDay" min="1" max="31" inputmode="numeric" class="short">日
+            </span>
+          </label>
+          <label class="row" data-for="monthly">締め日<select name="closingDay" id="closingDay"></select></label>
+          <label class="row" data-for="monthly">支給日
             <span class="unit">
               <select name="payMonthOffset"><option value="0">当月</option><option value="1">翌月</option><option value="2">翌々月</option></select>
               <input type="number" name="payDay" min="1" max="31" inputmode="numeric" class="short">日

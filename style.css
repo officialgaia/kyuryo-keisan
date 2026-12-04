@@ -156,3 +156,8 @@ dialog .label { margin: 0 4px 6px; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 .list li.now .time { color: var(--text); }
 .list li.now .day::after { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #30d158; margin-left: 5px; vertical-align: 2px; }
+
+/* 支給日ごとの金額 */
+#payments dt small { font-size: 12.5px; margin-left: 4px; }
+#payments { margin: 0 0 18px; }
+#payments dt:first-of-type, #payments dd:first-of-type { border-top: 0; }

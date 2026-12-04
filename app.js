@@ -79,7 +79,11 @@
     $('#monthTitle').textContent = (y === Number(today().slice(0, 4)) ? '' : y + '年') + m + '月分';
     const t = sum.sum;
     $('#total').textContent = yen(t.total);
-    $('#totalSub').textContent = (t.days ? `${t.days}日・${hours(t.workedMin)}・` : '') + `${md(sum.payDate)}支給`;
+    $('#totalSub').textContent = (t.days ? `${t.days}日・${hours(t.workedMin)}・` : '') + sum.payments.map((pm) => md(pm.payDate)).join('・') + '支給';
+    // 月2回払いのときは支給日ごとの金額を表示
+    const pays = $('#payments');
+    pays.hidden = sum.payments.length < 2;
+    pays.innerHTML = sum.payments.map((pm) => `<dt>${md(pm.payDate)}支給<small class="muted">（${pm.label}）</small></dt><dd>${yen(pm.sum.total)}</dd>`).join('');
     const live = renderLive(sum);
 
     const rows = [['基本給', t.base]];
@@ -293,6 +297,10 @@
     set('nightOvertime.ratePct', Math.round(s.nightOvertime.rate * 100));
     set('transport.mode', s.transport.mode); set('transport.monthly', s.transport.monthly);
     set('closingDay', s.closingDay); set('payMonthOffset', s.payMonthOffset); set('payDay', s.payDay);
+    set('paySchedule', s.paySchedule);
+    set('semi.firstOffset', s.semi.firstOffset); set('semi.firstDay', s.semi.firstDay);
+    set('semi.secondOffset', s.semi.secondOffset); set('semi.secondDay', s.semi.secondDay);
+    showScheduleRows();
     renderWageRows(); renderTransRows(); renderWallRows();
   }
   function renderTransRows() {
@@ -333,6 +341,8 @@
       t.amount = Number($('[data-k=amount]', row).value) || 0;
     });
     s.closingDay = num('closingDay', 0); s.payMonthOffset = num('payMonthOffset', 1); s.payDay = num('payDay', 25);
+    s.paySchedule = g('paySchedule').value;
+    s.semi = { firstOffset: num('semi.firstOffset', 0), firstDay: num('semi.firstDay', 25), secondOffset: num('semi.secondOffset', 1), secondDay: num('semi.secondDay', 10) };
     $$('#wageRows [data-i]').forEach((row) => {
       const w = s.wages[Number(row.dataset.i)];
       w.name = $('[data-k=name]', row).value.trim() || '時給';
@@ -344,7 +354,15 @@
       w.amount = Number($('[data-k=amount]', row).value) || 0;
     });
   }
-  sf.addEventListener('change', () => { readSettings(); save(); });
+  // 支給のしかたに合わせて、関係する設定だけを出す
+  function showScheduleRows() {
+    const mode = sf.elements['paySchedule'].value;
+    $$('[data-for]', sf).forEach((el) => (el.hidden = el.dataset.for !== mode));
+  }
+  sf.addEventListener('change', () => {
+    readSettings(); save(); showScheduleRows();
+    curYM = C.closingMonthOf(state.settings, today()); // 締め方が変わったら今の月に戻す
+  });
   sf.addEventListener('submit', (e) => e.preventDefault());
   $('#addWage').addEventListener('click', () => {
     readSettings();

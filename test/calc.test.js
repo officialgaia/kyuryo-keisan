@@ -6,6 +6,7 @@ function base(over) {
   const s = C.defaultSettings();
   s.wages = [{ id: 'a', name: '通常', hourly: 1200 }, { id: 'b', name: '土日', hourly: 1300 }];
   s.transport = { mode: 'daily', monthly: 0, options: [{ id: 't1', name: '電車', amount: 500 }, { id: 't2', name: 'バス', amount: 700 }] };
+  s.paySchedule = 'monthly'; // 月1回払いのテスト用（月2回は専用のテストで）
   return Object.assign(s, over || {});
 }
 
@@ -187,4 +188,46 @@ test('今までに稼いだ額：深夜・深夜残業・日付またぎ', () =>
   // 前日21:00〜翌2:00 のシフトを、翌日1:00 に見る → 240分、うち深夜180分
   const over = [{ date: '2026-11-12', start: '21:00', end: '02:00', breakMin: 0, wageId: 'a' }];
   assert.equal(C.earnedUntil(base(), over, '2026-11', '2026-11-13', 60).earned, 4800 + 900);
+});
+
+test('月2回払い：1〜15日分は当月25日、16日〜月末分は翌月10日', () => {
+  const s = base({ paySchedule: 'semimonthly' });
+  const shifts = [
+    { date: '2026-11-01', start: '10:00', end: '15:00', wageId: 'a' }, // 前半 6000 + 交通費500
+    { date: '2026-11-15', start: '21:00', end: '02:00', wageId: 'a' }, // 前半（日付をまたいでも15日の分） 6000+1200 + 500
+    { date: '2026-11-16', start: '10:00', end: '12:00', wageId: 'a' }, // 後半 2400 + 500
+    { date: '2026-11-30', start: '10:00', end: '11:00', wageId: 'a' }, // 後半 1200 + 500
+  ];
+  const m = C.summarizePeriod(s, shifts, '2026-11');
+  assert.deepEqual(m.period, { from: '2026-11-01', to: '2026-11-30' });
+  assert.equal(m.payments.length, 2);
+  assert.deepEqual(m.payments.map((p) => [p.label, p.payDate, p.sum.salary, p.sum.transport]), [
+    ['1〜15日分', '2026-11-25', 13200, 1000],
+    ['16〜30日分', '2026-12-10', 3600, 1000],
+  ]);
+  assert.equal(m.sum.salary, 16800);
+  assert.equal(m.sum.total, 18800);
+  assert.equal(m.sum.days, 4);
+  // 締め月は暦の月どおり
+  assert.equal(C.closingMonthOf(s, '2026-11-16'), '2026-11');
+  // 12月の後半は翌年1月10日
+  assert.equal(C.summarizePeriod(s, [], '2026-12').payments[1].payDate, '2027-01-10');
+});
+
+test('月2回払い：年間合計は支給日の年で数える', () => {
+  const s = base({ paySchedule: 'semimonthly' });
+  const shifts = [
+    { date: '2025-12-20', start: '10:00', end: '11:00', wageId: 'a' }, // 2026/1/10 支給 → 2026年
+    { date: '2026-12-10', start: '10:00', end: '11:00', wageId: 'a' }, // 2026/12/25 支給 → 2026年
+    { date: '2026-12-20', start: '10:00', end: '11:00', wageId: 'a' }, // 2027/1/10 支給 → 2027年
+  ];
+  assert.equal(C.summarizeYear(s, shifts, 2026).salary, 2400);
+  assert.equal(C.summarizeYear(s, shifts, 2027).salary, 1200);
+});
+
+test('月2回払いが初期設定、前のデータも月2回になる', () => {
+  assert.equal(C.defaultSettings().paySchedule, 'semimonthly');
+  const m = C.migrate({ settings: { wages: [{ id: 'w1', name: '通常', hourly: 1200 }], closingDay: 0, payMonthOffset: 1, payDay: 25 }, shifts: [] });
+  assert.equal(m.settings.paySchedule, 'semimonthly');
+  assert.deepEqual(m.settings.semi, { firstOffset: 0, firstDay: 25, secondOffset: 1, secondDay: 10 });
 });

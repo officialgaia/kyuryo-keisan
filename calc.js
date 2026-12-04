@@ -24,6 +24,11 @@
       // mode: 'daily'（出勤日ごとに選んだ交通費） | 'monthly'（定額） | 'none'
       // options: 名前付きの交通費。シフトごとに選ぶ
       transport: { mode: 'daily', monthly: 0, options: [{ id: 't1', name: '通常', amount: 0 }] },
+      // 支給のしかた：'semimonthly'（月2回：1〜15日分・16日〜月末分） | 'monthly'（月1回）
+      paySchedule: 'semimonthly',
+      // 月2回のとき：1〜15日分は当月25日、16日〜月末分は翌月10日
+      semi: { firstOffset: 0, firstDay: 25, secondOffset: 1, secondDay: 10 },
+      // 月1回のとき
       closingDay: 0, // 0 = 末日締め
       payMonthOffset: 1, // 0 = 当月払い, 1 = 翌月払い
       payDay: 25,
@@ -157,9 +162,13 @@
   }
 
   /** 締め日に合わせた期間。closingYM = 'YYYY-MM' */
+  function isSemi(settings) {
+    return settings.paySchedule === 'semimonthly';
+  }
+
   function periodFor(settings, closingYM) {
     const [y, m] = closingYM.split('-').map(Number);
-    const cd = Number(settings.closingDay) || 0;
+    const cd = isSemi(settings) ? 0 : Number(settings.closingDay) || 0; // 月2回のときは 1日〜月末 で 1 か月
     if (cd <= 0 || cd >= 31) {
       return { from: fmtDate(new Date(Date.UTC(y, m - 1, 1))), to: fmtDate(new Date(Date.UTC(y, m - 1, daysInMonth(y, m)))) };
     }
@@ -174,43 +183,77 @@
     const d = parseDate(date);
     let y = d.getUTCFullYear();
     let m = d.getUTCMonth() + 1;
-    const cd = Number(settings.closingDay) || 0;
+    const cd = isSemi(settings) ? 0 : Number(settings.closingDay) || 0;
     if (cd > 0 && d.getUTCDate() > Math.min(cd, daysInMonth(y, m))) [y, m] = shiftMonth(y, m, 1);
     return y + '-' + String(m).padStart(2, '0');
   }
 
-  function payDateFor(settings, closingYM) {
-    const [y, m] = closingYM.split('-').map(Number);
-    const [py, pm] = shiftMonth(y, m, Number(settings.payMonthOffset) || 0);
-    const day = Math.min(Number(settings.payDay) || daysInMonth(py, pm), daysInMonth(py, pm));
-    return fmtDate(new Date(Date.UTC(py, pm - 1, day)));
+  /** y 年 m 月から offset か月後の day 日（月末を超えるときは月末） */
+  function payDateAt(y, m, offset, day) {
+    const [py, pm] = shiftMonth(y, m, Number(offset) || 0);
+    const d = Math.min(Number(day) || daysInMonth(py, pm), daysInMonth(py, pm));
+    return fmtDate(new Date(Date.UTC(py, pm - 1, d)));
   }
 
-  /** 締め月 1 か月分の集計 */
-  function summarizePeriod(settings, shifts, closingYM) {
-    const p = periodFor(settings, closingYM);
-    const rows = calcShifts(settings, shifts.filter((s) => s.date >= p.from && s.date <= p.to));
+  /** 締め月の（最初の）支給日 */
+  function payDateFor(settings, closingYM) {
+    const [y, m] = closingYM.split('-').map(Number);
+    if (isSemi(settings)) return payDateAt(y, m, settings.semi.firstOffset, settings.semi.firstDay);
+    return payDateAt(y, m, settings.payMonthOffset, settings.payDay);
+  }
+
+  /** シフトの計算結果をまとめる（端数は 1 円未満四捨五入） */
+  function sumRows(rows) {
     const sum = { days: 0, workedMin: 0, nightMin: 0, otMin: 0, nightOtMin: 0, base: 0, night: 0, overtime: 0, nightOvertime: 0, transport: 0 };
     const dates = new Set();
     rows.forEach(({ shift, result, transport }) => {
       if (result.error) return;
       dates.add(shift.date);
-      sum.workedMin += result.workedMin;
-      sum.nightMin += result.nightMin;
-      sum.otMin += result.otMin;
-      sum.nightOtMin += result.nightOtMin;
-      sum.base += result.pay.base;
-      sum.night += result.pay.night;
-      sum.overtime += result.pay.overtime;
-      sum.nightOvertime += result.pay.nightOvertime;
+      ['workedMin', 'nightMin', 'otMin', 'nightOtMin'].forEach((k) => (sum[k] += result[k]));
+      ['base', 'night', 'overtime', 'nightOvertime'].forEach((k) => (sum[k] += result.pay[k]));
       sum.transport += transport;
     });
     sum.days = dates.size;
-    if (settings.transport && settings.transport.mode === 'monthly' && sum.days > 0) sum.transport += Number(settings.transport.monthly) || 0;
     ['base', 'night', 'overtime', 'nightOvertime', 'transport'].forEach((k) => (sum[k] = Math.round(sum[k])));
+    return finish(sum);
+  }
+  function finish(sum) {
     sum.salary = sum.base + sum.night + sum.overtime + sum.nightOvertime; // 交通費を除いた給与
     sum.total = sum.salary + sum.transport;
-    return { closingYM, period: p, payDate: payDateFor(settings, closingYM), rows, sum };
+    return sum;
+  }
+
+  /**
+   * 締め月 1 か月分の集計。payments は支給ごとの内訳
+   * （月2回なら「1〜15日分」「16日〜月末分」の 2 件、月1回なら 1 件）
+   */
+  function summarizePeriod(settings, shifts, closingYM) {
+    const p = periodFor(settings, closingYM);
+    const rows = calcShifts(settings, shifts.filter((s) => s.date >= p.from && s.date <= p.to));
+    const [y, m] = closingYM.split('-').map(Number);
+    let parts;
+    if (isSemi(settings)) {
+      const mid = closingYM + '-15';
+      const last = daysInMonth(y, m);
+      parts = [
+        { label: '1〜15日分', from: p.from, to: mid, payDate: payDateAt(y, m, settings.semi.firstOffset, settings.semi.firstDay) },
+        { label: `16〜${last}日分`, from: closingYM + '-16', to: p.to, payDate: payDateAt(y, m, settings.semi.secondOffset, settings.semi.secondDay) },
+      ];
+    } else {
+      parts = [{ label: '', from: p.from, to: p.to, payDate: payDateFor(settings, closingYM) }];
+    }
+    const payments = parts.map((pt) => Object.assign(pt, { sum: sumRows(rows.filter((r) => r.shift.date >= pt.from && r.shift.date <= pt.to)) }));
+    // 毎月定額の交通費は、その月で最初に出勤がある支給に入れる
+    if (settings.transport && settings.transport.mode === 'monthly') {
+      const first = payments.find((pm) => pm.sum.days > 0);
+      if (first) { first.sum.transport += Math.round(Number(settings.transport.monthly) || 0); finish(first.sum); }
+    }
+    const sum = { days: sumRows(rows).days };
+    ['workedMin', 'nightMin', 'otMin', 'nightOtMin', 'base', 'night', 'overtime', 'nightOvertime', 'transport'].forEach((k) => {
+      sum[k] = payments.reduce((a, pm) => a + pm.sum[k], 0);
+    });
+    finish(sum);
+    return { closingYM, period: p, payDate: payments[0].payDate, payments, rows, sum };
   }
 
   function daysBetween(a, b) {
@@ -250,15 +293,17 @@
 
   /** 支給日ベースで 1 年分（1〜12 月支給分） */
   function summarizeYear(settings, shifts, year) {
-    const offset = Number(settings.payMonthOffset) || 0;
-    const months = [];
-    for (let i = 1; i <= 12; i++) {
-      const [cy, cm] = shiftMonth(year, i, -offset);
-      months.push(summarizePeriod(settings, shifts, cy + '-' + String(cm).padStart(2, '0')));
+    // 支給日がその年に入る支給をすべて集める（前の年の締め月の分も含む）
+    const payments = [];
+    for (let i = -3; i <= 12; i++) {
+      const [cy, cm] = shiftMonth(year, 1, i - 1);
+      summarizePeriod(settings, shifts, cy + '-' + String(cm).padStart(2, '0')).payments.forEach((pm) => {
+        if (pm.payDate.slice(0, 4) === String(year)) payments.push(pm);
+      });
     }
-    const salary = months.reduce((a, m) => a + m.sum.salary, 0);
-    const transport = months.reduce((a, m) => a + m.sum.transport, 0);
-    return { year, months, salary, transport, total: salary + transport };
+    const salary = payments.reduce((a, pm) => a + pm.sum.salary, 0);
+    const transport = payments.reduce((a, pm) => a + pm.sum.transport, 0);
+    return { year, payments, salary, transport, total: salary + transport };
   }
 
   /**
@@ -269,7 +314,7 @@
     const d = defaultSettings();
     const src = (data && data.settings) || {};
     const settings = Object.assign({}, d, src);
-    ['night', 'overtime', 'nightOvertime', 'transport'].forEach((k) => (settings[k] = Object.assign({}, d[k], src[k] || {})));
+    ['night', 'overtime', 'nightOvertime', 'transport', 'semi'].forEach((k) => (settings[k] = Object.assign({}, d[k], src[k] || {})));
     if (!Array.isArray(settings.walls)) settings.walls = d.walls;
     let shifts = data && Array.isArray(data.shifts) ? data.shifts.slice() : [];
 
